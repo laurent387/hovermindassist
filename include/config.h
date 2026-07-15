@@ -49,6 +49,12 @@ struct Timing {
   static constexpr uint32_t kSpeechMsPerChar = 55;
   static constexpr uint32_t kWakeVadWindowMs = 280;
   static constexpr uint16_t kWakeVadThreshold = 900;
+  // Au-dela de ce delai sans le moindre message recu du backend (WS ou UART),
+  // on considere qu'il n'y a personne a l'autre bout du fil, meme si le
+  // transport lui-meme (cable USB, WiFi associe) est toujours "actif".
+  // Voir AppController::Update : ActiveTransport() ne verifie que le lien,
+  // pas la presence d'un backend qui parle vraiment.
+  static constexpr uint32_t kBackendSilenceMs = 8000;
 };
 
 struct Display {
@@ -67,11 +73,14 @@ struct Network {
   static constexpr const char* kWifiSsid = secrets::kWifiSsid;
   static constexpr const char* kWifiPassword = secrets::kWifiPassword;
   static constexpr const char* kControlToken = secrets::kControlToken;
-  static constexpr const char* kWsUrl = "ws://192.168.1.4:8000/ws/head";
-  static constexpr const char* kWsHost = "192.168.1.4";
+  // Hote du backend (IP ou nom mDNS, ex "192.168.1.4" ou "picar.local") :
+  // defini dans secrets.h, pas ici, pour qu'un meme firmware compile
+  // fonctionne tel quel sur HoverBot, sur PiCar, ou sur toute autre machine
+  // hote sans modifier ce fichier versionne. Voir secrets.h.example.
+  static constexpr const char* kWsHost = secrets::kBackendHost;
   static constexpr uint16_t kWsPort = 8000;
   static constexpr const char* kWsPath = "/ws/head";
-  static constexpr const char* kMqttHost = "192.168.1.4";
+  static constexpr const char* kMqttHost = secrets::kBackendHost;
   static constexpr uint16_t kMqttPort = 1883;
   static constexpr const char* kMqttTopicRx = "hoverbot/head/rx";
   static constexpr const char* kMqttTopicTx = "hoverbot/head/tx";

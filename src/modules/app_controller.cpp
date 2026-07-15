@@ -70,13 +70,24 @@ void AppController::Update(unsigned long now_ms) {
   if (buttons_.WakePressed() || wake_word_.Triggered()) {
     audio_.StartListening();
     wake_word_.SetListening(true);
-    emotion_.SetExpression(core::Expression::kListening);
+    // comms_.ActiveTransport() ne dit que si le cable/WiFi est branche, pas
+    // si un backend repond vraiment dessus (voir kBackendSilenceMs). Sans
+    // ce controle, la tete restait en "listening" indefiniment, sans aucun
+    // retour perceptible, si le backend etait plante ou deconnecte.
+    const bool backend_alive = (now_ms - last_backend_seen_ms_) < cfg::Timing::kBackendSilenceMs;
+    if (backend_alive) {
+      emotion_.SetExpression(core::Expression::kListening);
+    } else {
+      emotion_.SetExpression(core::Expression::kAutonomous);
+      audio_.PlaySystemSound(sounds_.Resolve("disconnect"));
+    }
     const String wake_json = "{\"type\":\"wake\"}";
     comms_.SendJson(wake_json);
   }
 
   String incoming;
   if (comms_.PollIncoming(&incoming)) {
+    last_backend_seen_ms_ = now_ms;
     HandleIncoming(incoming);
   }
 

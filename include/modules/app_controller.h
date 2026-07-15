@@ -51,6 +51,11 @@ class AppController {
   protocol::JsonProtocol json_;
 
   unsigned long last_status_publish_ms_ = 0;
+  // Dernier instant ou un message est vraiment arrivé du backend (WS ou
+  // UART). Distinct de comms_.ActiveTransport(), qui ne dit que si le lien
+  // physique est ouvert — pas si quelqu'un parle dessus. Reste à 0 tant
+  // qu'aucun message n'a jamais été reçu (équivaut à "backend absent").
+  unsigned long last_backend_seen_ms_ = 0;
 };
 
 }  // namespace modules
