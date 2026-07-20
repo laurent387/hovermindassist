@@ -73,6 +73,7 @@ struct Network {
   static constexpr const char* kWifiSsid = secrets::kWifiSsid;
   static constexpr const char* kWifiPassword = secrets::kWifiPassword;
   static constexpr const char* kControlToken = secrets::kControlToken;
+  static constexpr const char* kOtaPassword = secrets::kOtaPassword;  // MAJ WiFi (ArduinoOTA)
   // Hote du backend (IP ou nom mDNS, ex "192.168.1.4" ou "picar.local") :
   // defini dans secrets.h, pas ici, pour qu'un meme firmware compile
   // fonctionne tel quel sur HoverBot, sur PiCar, ou sur toute autre machine
