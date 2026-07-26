@@ -179,6 +179,36 @@ uint16_t AudioModule::ReadMicLevel() {
   return static_cast<uint16_t>(total / count);
 }
 
+size_t AudioModule::ReadMicPcm(int16_t* out, size_t max_samples) {
+  if (!i2s_ready_ || state_ == core::AudioState::kSpeaking || out == nullptr || max_samples == 0) {
+    // Pendant la lecture audio on ignore le micro (échos du haut-parleur).
+    return 0;
+  }
+  // L'I2S RX est stéréo (I2S_CHANNEL_FMT_RIGHT_LEFT) : le micro n'occupe qu'un
+  // seul slot (les échantillons IMPAIRS ; le slot pair est à zéro). On lit les
+  // trames entrelacées puis on ne garde que le canal micro -> mono 16 kHz
+  // propre. On applique aussi un petit gain numérique (cfg::Audio::kMicDigitalGain)
+  // par-dessus le PGA analogique de l'ES8311.
+  int16_t stereo[2 * 128];
+  size_t want_frames = max_samples;
+  if (want_frames > 128) want_frames = 128;
+  size_t bytes_read = 0;
+  // Timeout 0 : strictement non bloquant, on prend ce que le DMA a déjà.
+  const esp_err_t err = i2s_read(I2S_NUM_0, stereo, want_frames * 2 * sizeof(int16_t), &bytes_read, 0);
+  if (err != ESP_OK) {
+    return 0;
+  }
+  const size_t stereo_count = bytes_read / sizeof(int16_t);
+  size_t out_n = 0;
+  for (size_t i = 1; i < stereo_count; i += 2) {  // slot impair = micro
+    int32_t v = static_cast<int32_t>(stereo[i]) * static_cast<int32_t>(cfg::Audio::kMicDigitalGain);
+    if (v > 32767) v = 32767;
+    else if (v < -32768) v = -32768;
+    out[out_n++] = static_cast<int16_t>(v);
+  }
+  return out_n;
+}
+
 bool AudioModule::EnsureOutputReady() {
   return InitI2c() && InitI2s() && InitCodec();
 }
@@ -318,7 +348,7 @@ bool AudioModule::InitCodec() {
       {kRegClockManager1, 0x30},
       {kRegClockManager2, 0x08},
       {kRegClockManager3, 0x10},
-      {kRegAdc16, 0x24},
+      {kRegAdc16, 0x06},  // gain PGA micro ~36 dB (0 dB trop faible : rms~31 ; cible rms~2000)
       {kRegClockManager4, 0x10},
       {kRegClockManager5, 0x00},
       {kRegSystem0B, 0x00},
@@ -337,10 +367,10 @@ bool AudioModule::InitCodec() {
       {kRegSystem13, 0x10},
       {kRegAdc1B, 0x0A},
       {kRegAdc1C, 0x6A},
-      {kRegGpio44, 0x58},
+      {kRegGpio44, 0x08},  // 0x08 (ESP-ADF) et non 0x58 : 0x58 activait une boucle DAC->sortie ADC (le RX I2S recopiait le HP au lieu du micro)
       {kRegSdpIn, 0x0C},
-      {kRegSdpOut, 0x4C},
-      {kRegAdc17, 0xBF},
+      {kRegSdpOut, 0x0C},  // bit6=0 : démute la sortie série ADC (0x4C = ADC muet -> micro à zéro)
+      {kRegAdc17, 0xBF},  // volume numérique ADC 0 dB (defaut ; 0xFF saturait)
       {kRegSystem0E, 0x02},
       {kRegSystem12, 0x00},
       {kRegSystem14, 0x1A},

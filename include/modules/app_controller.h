@@ -31,6 +31,18 @@ class AppController {
   void PublishStatus(unsigned long now_ms);
   void RunSelfTest();
 
+  // Uplink micro -> backend (STT). Push-to-talk : StartMicUplink() sur bouton
+  // Wake, StreamMicUplink() envoie les mic_chunk à chaque boucle, StopMicUplink()
+  // clôt l'énoncé (silence VAD ou durée max, ou début de lecture d'une réponse).
+  void StartMicUplink(unsigned long now_ms);
+  void StreamMicUplink(unsigned long now_ms);
+  void StopMicUplink();
+
+  // Taille du buffer d'accumulation d'un chunk mic (échantillons 16-bit mono).
+  // Gardée en dur ici pour ne pas coupler ce header à config.h ; un static_assert
+  // dans le .cpp vérifie l'alignement avec cfg::Audio::kMicUplinkChunkSamples.
+  static constexpr size_t kMicUplinkBufSamples = 512;
+
   Diagnostics diagnostics_;
   Configuration configuration_;
   DisplayModule display_;
@@ -49,6 +61,13 @@ class AppController {
   RgbModule rgb_;
   SoundLibrary sounds_;
   protocol::JsonProtocol json_;
+
+  // État de l'uplink micro (voir Start/Stream/StopMicUplink).
+  bool mic_uplink_active_ = false;
+  unsigned long mic_uplink_started_ms_ = 0;
+  unsigned long mic_uplink_last_voice_ms_ = 0;
+  size_t mic_uplink_fill_ = 0;
+  int16_t mic_uplink_buf_[kMicUplinkBufSamples] = {};
 
   unsigned long last_status_publish_ms_ = 0;
   // Dernier instant ou un message est vraiment arrivé du backend (WS ou

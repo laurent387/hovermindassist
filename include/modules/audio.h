@@ -28,6 +28,12 @@ class AudioModule {
   // Alimente le VAD du wake word.
   uint16_t ReadMicLevel();
 
+  // Lit jusqu'à max_samples échantillons PCM 16-bit mono du micro (I2S RX),
+  // strictement non bloquant. Renvoie le nombre d'échantillons réellement
+  // copiés dans out (0 si rien de disponible, ou pendant la lecture audio
+  // pour éviter l'écho du haut-parleur). Utilisé par l'uplink micro -> STT.
+  size_t ReadMicPcm(int16_t* out, size_t max_samples);
+
  private:
     bool EnsureOutputReady();
     bool InitI2c();

@@ -1,8 +1,30 @@
 #include <ArduinoJson.h>
 
+#include <vector>
+
+#include <mbedtls/base64.h>
+
 #include "modules/app_controller.h"
 
 #include "config.h"
+
+namespace {
+
+// Encode des échantillons PCM 16-bit en base64 (pour un mic_chunk). Renvoie une
+// chaîne vide en cas d'erreur d'encodage.
+String Base64EncodePcm(const int16_t* samples, size_t count) {
+  if (samples == nullptr || count == 0) return String();
+  const size_t src_len = count * sizeof(int16_t);
+  const size_t dst_cap = ((src_len + 2) / 3) * 4 + 1;  // +1 pour le NUL final
+  std::vector<unsigned char> dst(dst_cap, 0);
+  size_t olen = 0;
+  const int rc = mbedtls_base64_encode(dst.data(), dst.size(), &olen,
+      reinterpret_cast<const unsigned char*>(samples), src_len);
+  if (rc != 0) return String();
+  return String(reinterpret_cast<char*>(dst.data()));
+}
+
+}  // namespace
 
 namespace modules {
 
@@ -63,11 +85,20 @@ void AppController::Update(unsigned long now_ms) {
   wake_word_.SetListening(audio_.State() == core::AudioState::kListening);
   // Alimente le VAD avec le niveau micro I2S (sans ça, le réveil vocal
   // ne peut jamais se déclencher — seul le bouton fonctionnait).
-  const uint16_t mic_level = audio_.ReadMicLevel();
-  wake_word_.FeedMicLevels(mic_level, mic_level);
+  // Pendant un uplink micro, on ne lit PAS le niveau ici : StreamMicUplink()
+  // possède le flux I2S RX (sinon ReadMicLevel volerait des échantillons au
+  // milieu de l'énoncé et fragmenterait l'audio envoyé au STT).
+  if (!mic_uplink_active_) {
+    const uint16_t mic_level = audio_.ReadMicLevel();
+    wake_word_.FeedMicLevels(mic_level, mic_level);
+  }
   wake_word_.Update(now_ms);
 
-  if (buttons_.WakePressed() || wake_word_.Triggered()) {
+  // Push-to-talk strict : seul le bouton déclenche un énoncé. Le VAD libre
+  // (wake_word_.Triggered()) s'auto-déclenchait sur les sons de la tête
+  // elle-même (bips) une fois le micro réellement actif -> larsen. À
+  // réactiver plus tard avec un seuil calibré pour le mains-libres.
+  if (buttons_.WakePressed()) {
     audio_.StartListening();
     wake_word_.SetListening(true);
     // comms_.ActiveTransport() ne dit que si le cable/WiFi est branche, pas
@@ -83,6 +114,8 @@ void AppController::Update(unsigned long now_ms) {
     }
     const String wake_json = "{\"type\":\"wake\"}";
     comms_.SendJson(wake_json);
+    // Push-to-talk : on ouvre l'uplink micro pour cet énoncé.
+    StartMicUplink(now_ms);
   }
 
   String incoming;
@@ -90,6 +123,10 @@ void AppController::Update(unsigned long now_ms) {
     last_backend_seen_ms_ = now_ms;
     HandleIncoming(incoming);
   }
+
+  // Envoie les mic_chunk tant qu'un énoncé est en cours (avant audio_.Update,
+  // qui pourrait passer l'état à kSpeaking sur une réponse et couper le micro).
+  StreamMicUplink(now_ms);
 
   audio_.Update(now_ms);
 
@@ -120,6 +157,7 @@ void AppController::HandleIncoming(const String& json) {
       emotion_.SetExpression(animations_.ResolveExpression(msg.value));
       break;
     case protocol::MessageType::kSpeak:
+      StopMicUplink();  // une réponse arrive : on clôt l'énoncé en cours.
       audio_.PlayTts(msg.text.isEmpty() ? msg.value : msg.text);
       mouth_.StartSpeaking(msg.text.isEmpty() ? msg.value : msg.text);
       emotion_.SetExpression(core::Expression::kThinking);
@@ -139,6 +177,7 @@ void AppController::HandleIncoming(const String& json) {
       audio_.PlaySystemSound(sounds_.Resolve(msg.value));
       break;
     case protocol::MessageType::kAudioStart:
+      StopMicUplink();  // lecture PCM (réponse vocale) : on clôt l'énoncé.
       audio_.BeginPcmStream();
       mouth_.StartSpeaking("pcm");
       break;
@@ -175,6 +214,67 @@ void AppController::PublishStatus(unsigned long now_ms) {
   const String audio_state = audio_.State() == core::AudioState::kSpeaking ? "speaking" : (audio_.State() == core::AudioState::kListening ? "listening" : "idle");
   const String status_json = json_.BuildStatus(status_.Health(), comms_.ActiveTransport(), emotion_.ExpressionName(), protocol::RobotStateToString(status_.RobotState()), audio_state);
   comms_.SendJson(status_json);
+}
+
+void AppController::StartMicUplink(unsigned long now_ms) {
+  static_assert(cfg::Audio::kMicUplinkChunkSamples <= kMicUplinkBufSamples,
+                "kMicUplinkChunkSamples doit tenir dans mic_uplink_buf_");
+  if (mic_uplink_active_) return;
+  mic_uplink_active_ = true;
+  mic_uplink_started_ms_ = now_ms;
+  mic_uplink_last_voice_ms_ = now_ms;
+  mic_uplink_fill_ = 0;
+  comms_.SendJson("{\"type\":\"mic_start\",\"rate\":16000}");
+}
+
+void AppController::StreamMicUplink(unsigned long now_ms) {
+  if (!mic_uplink_active_) return;
+
+  // Vide ce que le DMA a accumulé (par blocs) jusqu'à remplir un chunk.
+  while (mic_uplink_fill_ < cfg::Audio::kMicUplinkChunkSamples) {
+    const size_t got = audio_.ReadMicPcm(mic_uplink_buf_ + mic_uplink_fill_,
+                                         cfg::Audio::kMicUplinkChunkSamples - mic_uplink_fill_);
+    if (got == 0) break;  // plus rien de disponible pour l'instant
+    uint32_t total = 0;
+    for (size_t i = 0; i < got; ++i) {
+      total += static_cast<uint32_t>(abs(static_cast<int32_t>(mic_uplink_buf_[mic_uplink_fill_ + i])));
+    }
+    const uint16_t level = static_cast<uint16_t>(total / got);
+    if (level >= cfg::Audio::kMicUplinkVadThreshold) {
+      mic_uplink_last_voice_ms_ = now_ms;
+    }
+    mic_uplink_fill_ += got;
+  }
+
+  // Chunk plein -> on l'envoie.
+  if (mic_uplink_fill_ >= cfg::Audio::kMicUplinkChunkSamples) {
+    const String b64 = Base64EncodePcm(mic_uplink_buf_, mic_uplink_fill_);
+    if (!b64.isEmpty()) {
+      comms_.SendJson(String("{\"type\":\"mic_chunk\",\"data\":\"") + b64 + "\"}");
+    }
+    mic_uplink_fill_ = 0;
+  }
+
+  // Fin d'énoncé : silence prolongé ou durée max atteinte.
+  const bool silence_timeout = (now_ms - mic_uplink_last_voice_ms_) >= cfg::Audio::kMicUplinkSilenceMs;
+  const bool max_timeout = (now_ms - mic_uplink_started_ms_) >= cfg::Audio::kMicUplinkMaxMs;
+  if (silence_timeout || max_timeout) {
+    StopMicUplink();
+  }
+}
+
+void AppController::StopMicUplink() {
+  if (!mic_uplink_active_) return;
+  // Envoie le reliquat du buffer avant de clôturer.
+  if (mic_uplink_fill_ > 0) {
+    const String b64 = Base64EncodePcm(mic_uplink_buf_, mic_uplink_fill_);
+    if (!b64.isEmpty()) {
+      comms_.SendJson(String("{\"type\":\"mic_chunk\",\"data\":\"") + b64 + "\"}");
+    }
+    mic_uplink_fill_ = 0;
+  }
+  mic_uplink_active_ = false;
+  comms_.SendJson("{\"type\":\"mic_end\"}");
 }
 
 void AppController::RunSelfTest() {

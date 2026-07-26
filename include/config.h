@@ -67,6 +67,16 @@ struct Audio {
   static constexpr uint32_t kSampleRate = 16000;
   static constexpr uint16_t kFrameMs = 20;
   static constexpr uint8_t kOutputVolume = 70;
+  // Uplink micro -> backend pour le STT (push-to-talk : demarre sur bouton
+  // Wake). Un "enonce" = mic_start, puis des mic_chunk (PCM 16-bit mono
+  // base64), puis mic_end. Voir AppController::StreamMicUplink.
+  static constexpr uint16_t kMicUplinkChunkSamples = 512;  // ~32 ms @16kHz
+  static constexpr uint16_t kMicUplinkVadThreshold = 300;  // energie mini comptee comme voix (plus bas que le VAD wake)
+  static constexpr uint32_t kMicUplinkSilenceMs = 1500;    // fin d'enonce apres ce silence (tolerant : pause apres l'appui)
+  static constexpr uint32_t kMicUplinkMaxMs = 7000;        // duree max d'un enonce (garde-fou)
+  // Gain numerique applique au PCM micro desentrelace (en plus du PGA analogique
+  // de l'ES8311). Reglable sans retoucher au codec.
+  static constexpr uint8_t kMicDigitalGain = 1;
 };
 
 struct Network {
