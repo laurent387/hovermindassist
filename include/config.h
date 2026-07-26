@@ -71,9 +71,9 @@ struct Audio {
   // Wake). Un "enonce" = mic_start, puis des mic_chunk (PCM 16-bit mono
   // base64), puis mic_end. Voir AppController::StreamMicUplink.
   static constexpr uint16_t kMicUplinkChunkSamples = 512;  // ~32 ms @16kHz
-  static constexpr uint16_t kMicUplinkVadThreshold = 300;  // energie mini comptee comme voix (plus bas que le VAD wake)
+  static constexpr uint16_t kMicUplinkVadThreshold = 500;  // sous le bruit -> la fenetre tourne jusqu au max (push-to-talk a duree fixe, robuste au SNR faible)
   static constexpr uint32_t kMicUplinkSilenceMs = 1500;    // fin d'enonce apres ce silence (tolerant : pause apres l'appui)
-  static constexpr uint32_t kMicUplinkMaxMs = 7000;        // duree max d'un enonce (garde-fou)
+  static constexpr uint32_t kMicUplinkMaxMs = 3500;      // fenetre push-to-talk ~3,5 s
   // Gain numerique applique au PCM micro desentrelace (en plus du PGA analogique
   // de l'ES8311). Reglable sans retoucher au codec.
   static constexpr uint8_t kMicDigitalGain = 1;
